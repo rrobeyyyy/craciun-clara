@@ -1,0 +1,2904 @@
+<!DOCTYPE html>
+<html lang="ro"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Crăciun Fericit, Clara! 🎄❤️</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+<link href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@600;700&amp;family=Playfair+Display:ital,wght@0,500;0,700;1,500&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg-deep: #07111a;
+    --bg-mid: #102030;
+    --bg-warm: #1f1019;
+    --gold: #f5cf78;
+    --gold-soft: #ffe8b0;
+    --gold-dark: #b88835;
+    --crimson: #b81d33;
+    --crimson-bright: #e02944;
+    --emerald: #176b4c;
+    --cream: #fff9ef;
+    --parchment: #fdf5e6;
+    --glass: rgba(255, 255, 255, 0.065);
+    --glass-border: rgba(245, 207, 120, 0.26);
+    --text-main: #f9f3e7;
+    --text-muted: #c9bfd1;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+
+  body {
+    min-height: 100vh;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    color: var(--text-main);
+    background:
+      radial-gradient(circle at 20% 12%, rgba(224, 41, 68, 0.16), transparent 42%),
+      radial-gradient(circle at 82% 18%, rgba(245, 207, 120, 0.14), transparent 40%),
+      radial-gradient(circle at 50% 88%, rgba(23, 107, 76, 0.18), transparent 48%),
+      linear-gradient(165deg, var(--bg-deep) 0%, var(--bg-mid) 48%, var(--bg-warm) 100%);
+    background-attachment: fixed;
+    overflow-x: hidden;
+    line-height: 1.6;
+  }
+
+  /* Snow & Confetti Canvases */
+  #snow-canvas, #confetti-canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  #snow-canvas { z-index: 1; }
+  #confetti-canvas { z-index: 999; }
+
+  /* Twinkling Christmas Lights Garland */
+  .lights-wrap {
+    position: fixed;
+    top: -4px;
+    left: 0;
+    right: 0;
+    height: 44px;
+    z-index: 20;
+    pointer-events: none;
+    overflow: hidden;
+    display: flex;
+    justify-content: center;
+  }
+  .lights-wire {
+    display: flex;
+    gap: 34px;
+    padding: 0 18px;
+    position: relative;
+  }
+  .lights-wire::before {
+    content: "";
+    position: absolute;
+    top: 6px;
+    left: -40px;
+    right: -40px;
+    height: 2px;
+    background: rgba(255, 255, 255, 0.22);
+    border-radius: 99px;
+  }
+  .bulb {
+    width: 11px;
+    height: 17px;
+    border-radius: 50% 50% 55% 55%;
+    margin-top: 8px;
+    position: relative;
+    animation: twinkle 2.4s ease-in-out infinite;
+    flex-shrink: 0;
+  }
+  .bulb::before {
+    content: "";
+    position: absolute;
+    top: -4px;
+    left: 2.5px;
+    width: 6px;
+    height: 5px;
+    background: #2f3b35;
+    border-radius: 2px;
+  }
+  .bulb.c1 { background: #ff5b6e; box-shadow: 0 0 14px #ff5b6e, 0 0 26px rgba(255,91,110,0.65); animation-delay: 0s; }
+  .bulb.c2 { background: #ffd86b; box-shadow: 0 0 14px #ffd86b, 0 0 26px rgba(255,216,107,0.65); animation-delay: 0.6s; }
+  .bulb.c3 { background: #47e09b; box-shadow: 0 0 14px #47e09b, 0 0 26px rgba(71,224,155,0.65); animation-delay: 1.2s; }
+  .bulb.c4 { background: #74d2ff; box-shadow: 0 0 14px #74d2ff, 0 0 26px rgba(116,210,255,0.65); animation-delay: 1.8s; }
+
+  @keyframes twinkle {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.42; transform: scale(0.92); }
+  }
+
+  /* Floating Music Button */
+  .music-btn {
+    position: fixed;
+    top: 30px;
+    right: 18px;
+    z-index: 40;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 15px;
+    border-radius: 999px;
+    border: 1px solid var(--glass-border);
+    background: rgba(12, 24, 36, 0.72);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: var(--gold-soft);
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    transition: transform 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+  }
+  .music-btn:hover {
+    transform: translateY(-2px);
+    background: rgba(24, 42, 58, 0.85);
+    border-color: var(--gold);
+  }
+  .music-btn.playing {
+    border-color: var(--gold);
+    box-shadow: 0 0 20px rgba(245, 207, 120, 0.3);
+  }
+  .music-bars {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 13px;
+  }
+  .music-bars span {
+    width: 3px;
+    height: 5px;
+    background: var(--gold);
+    border-radius: 2px;
+    transition: height 0.2s;
+  }
+  .music-btn.playing .music-bars span:nth-child(1) { animation: bar 0.7s ease-in-out infinite; }
+  .music-btn.playing .music-bars span:nth-child(2) { animation: bar 0.55s ease-in-out 0.15s infinite; }
+  .music-btn.playing .music-bars span:nth-child(3) { animation: bar 0.8s ease-in-out 0.3s infinite; }
+  @keyframes bar {
+    0%, 100% { height: 4px; }
+    50% { height: 13px; }
+  }
+
+  /* Floating Robert Admin Button */
+  .admin-fab {
+    position: fixed;
+    bottom: 18px;
+    right: 18px;
+    z-index: 45;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 11px 18px;
+    border-radius: 999px;
+    border: 1px solid rgba(245, 207, 120, 0.5);
+    background: rgba(14, 28, 42, 0.88);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: var(--gold-soft);
+    font-size: 0.84rem;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    transition: transform 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+  }
+  .admin-fab:hover {
+    transform: translateY(-2px);
+    border-color: var(--gold);
+    background: rgba(24, 46, 66, 0.95);
+  }
+  .admin-fab.hidden-mode { display: none !important; }
+
+  /* Toast Notification */
+  .toast {
+    position: fixed;
+    bottom: 76px;
+    left: 50%;
+    transform: translateX(-50%) translateY(20px);
+    z-index: 300;
+    background: rgba(16, 36, 52, 0.95);
+    color: var(--gold-soft);
+    border: 1px solid rgba(245, 207, 120, 0.55);
+    padding: 11px 20px;
+    border-radius: 999px;
+    font-size: 0.88rem;
+    font-weight: 600;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.28s ease, transform 0.28s ease;
+    text-align: center;
+    max-width: 90vw;
+  }
+  .toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  /* Main Container */
+  .page {
+    position: relative;
+    z-index: 5;
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 76px 20px 88px;
+  }
+
+  /* Hero */
+  .hero {
+    text-align: center;
+    padding: 16px 0 36px;
+    position: relative;
+  }
+  .tree-wrap {
+    display: inline-flex;
+    justify-content: center;
+    margin-bottom: 12px;
+    cursor: pointer;
+    transition: transform 0.3s ease;
+    filter: drop-shadow(0 12px 26px rgba(0, 0, 0, 0.45));
+  }
+  .tree-wrap:hover { transform: scale(1.06); }
+  .tree-star {
+    transform-origin: 70px 18px;
+    animation: starPulse 2.6s ease-in-out infinite;
+  }
+  @keyframes starPulse {
+    0%, 100% { transform: scale(1) rotate(0deg); filter: drop-shadow(0 0 8px #ffe28a); }
+    50% { transform: scale(1.14) rotate(8deg); filter: drop-shadow(0 0 18px #ffd056); }
+  }
+  .hero-badge {
+    display: inline-block;
+    font-size: 0.78rem;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--gold);
+    background: rgba(245, 207, 120, 0.1);
+    border: 1px solid rgba(245, 207, 120, 0.3);
+    padding: 6px 16px;
+    border-radius: 999px;
+    margin-bottom: 16px;
+  }
+  .hero h1 {
+    font-family: 'Playfair Display', Georgia, serif;
+    font-size: clamp(2.4rem, 6vw, 4.1rem);
+    font-weight: 700;
+    line-height: 1.12;
+    background: linear-gradient(135deg, #fffdf7 10%, var(--gold) 55%, #ffb899 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    margin-bottom: 14px;
+    text-shadow: 0 8px 34px rgba(245, 207, 120, 0.16);
+  }
+  .hero-sub {
+    max-width: 610px;
+    margin: 0 auto 26px;
+    color: var(--text-muted);
+    font-size: clamp(0.98rem, 2.2vw, 1.12rem);
+  }
+  .hero-actions {
+    display: flex;
+    justify-content: center;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .btn-gold {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    padding: 13px 26px;
+    border-radius: 999px;
+    border: none;
+    background: linear-gradient(135deg, #f7d687 0%, #d99b38 100%);
+    color: #211208;
+    font-weight: 700;
+    font-size: 0.96rem;
+    cursor: pointer;
+    text-decoration: none;
+    box-shadow: 0 10px 28px rgba(217, 155, 56, 0.36);
+    transition: transform 0.22s ease, box-shadow 0.22s ease;
+  }
+  .btn-gold:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 14px 34px rgba(245, 207, 120, 0.5);
+  }
+  .btn-ghost {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    padding: 13px 24px;
+    border-radius: 999px;
+    border: 1px solid var(--glass-border);
+    background: var(--glass);
+    backdrop-filter: blur(10px);
+    color: var(--text-main);
+    font-weight: 600;
+    font-size: 0.95rem;
+    cursor: pointer;
+    text-decoration: none;
+    transition: transform 0.22s ease, border-color 0.22s ease, background 0.22s ease;
+  }
+  .btn-ghost:hover {
+    transform: translateY(-2px);
+    border-color: var(--gold);
+    background: rgba(255, 255, 255, 0.11);
+  }
+
+  /* Section Titles */
+  .section-head {
+    text-align: center;
+    margin: 56px 0 28px;
+  }
+  .section-head .eyebrow {
+    font-family: 'Dancing Script', cursive;
+    font-size: 1.55rem;
+    color: var(--gold);
+    display: block;
+    margin-bottom: 4px;
+  }
+  .section-head h2 {
+    font-family: 'Playfair Display', Georgia, serif;
+    font-size: clamp(1.75rem, 4vw, 2.45rem);
+    font-weight: 700;
+    color: #fffaf0;
+  }
+  .section-head p {
+    color: var(--text-muted);
+    margin-top: 8px;
+    font-size: 0.98rem;
+  }
+
+  /* Interactive Envelope Card */
+  .envelope-stage {
+    display: flex;
+    justify-content: center;
+    margin: 22px auto 12px;
+  }
+  .envelope-card {
+    position: relative;
+    width: min(500px, 100%);
+    min-height: 265px;
+    border-radius: 22px;
+    background: linear-gradient(145deg, #8f1428 0%, #610b1b 55%, #460713 100%);
+    border: 1.5px solid rgba(245, 207, 120, 0.45);
+    box-shadow:
+      0 22px 54px rgba(0, 0, 0, 0.55),
+      inset 0 1px 0 rgba(255, 232, 176, 0.35);
+    cursor: pointer;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 36px 28px 28px;
+    transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.3s ease;
+  }
+  .envelope-card:hover {
+    transform: translateY(-6px) scale(1.012);
+    box-shadow: 0 28px 66px rgba(184, 29, 51, 0.35), 0 0 32px rgba(245, 207, 120, 0.2);
+  }
+  .envelope-flap {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 120px;
+    background: linear-gradient(180deg, #ab1b33 0%, #7c1022 100%);
+    clip-path: polygon(0 0, 50% 92%, 100% 0);
+    border-bottom: 1px solid rgba(245, 207, 120, 0.4);
+    transform-origin: top center;
+    transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+    pointer-events: none;
+  }
+  .envelope-card:hover .envelope-flap {
+    transform: rotateX(22deg);
+  }
+  .envelope-trim {
+    position: absolute;
+    inset: 10px;
+    border: 1px dashed rgba(245, 207, 120, 0.32);
+    border-radius: 14px;
+    pointer-events: none;
+  }
+  .wax-seal {
+    position: relative;
+    z-index: 3;
+    width: 68px;
+    height: 68px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 32% 30%, #ffe6a3 0%, #d49a3a 55%, #8f6019 100%);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), inset 0 2px 4px rgba(255, 255, 255, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: 'Playfair Display', serif;
+    font-weight: 700;
+    font-size: 1.05rem;
+    color: #4a1019;
+    margin-top: 22px;
+    margin-bottom: 16px;
+    animation: sealFloat 3s ease-in-out infinite;
+  }
+  @keyframes sealFloat {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.06); }
+  }
+  .envelope-text {
+    position: relative;
+    z-index: 3;
+    text-align: center;
+  }
+  .envelope-text .to-line {
+    font-family: 'Dancing Script', cursive;
+    font-size: 1.85rem;
+    color: var(--gold-soft);
+    line-height: 1.2;
+  }
+  .envelope-status {
+    position: absolute;
+    top: 14px;
+    right: 16px;
+    z-index: 4;
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 4px 11px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.38);
+    color: var(--gold-soft);
+    border: 1px solid rgba(245, 207, 120, 0.35);
+  }
+  .envelope-card.unlocked .envelope-status {
+    background: rgba(23, 107, 76, 0.55);
+    color: #9bf5ce;
+    border-color: rgba(71, 224, 155, 0.5);
+  }
+  .envelope-text .tap-hint {
+    display: inline-block;
+    margin-top: 10px;
+    font-size: 0.84rem;
+    letter-spacing: 0.04em;
+    color: rgba(255, 245, 230, 0.85);
+    background: rgba(0, 0, 0, 0.25);
+    padding: 5px 14px;
+    border-radius: 999px;
+    border: 1px solid rgba(245, 207, 120, 0.28);
+  }
+
+  /* Progress Bar */
+  .progress-wrap {
+    max-width: 480px;
+    margin: 0 auto 32px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--glass-border);
+    border-radius: 18px;
+    padding: 14px 20px;
+    backdrop-filter: blur(10px);
+    text-align: center;
+  }
+  .progress-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.9rem;
+    margin-bottom: 10px;
+  }
+  .progress-label { color: var(--gold-soft); font-weight: 600; }
+  .progress-stars { display: flex; gap: 6px; font-size: 1.05rem; }
+  .progress-stars span { opacity: 0.28; transition: all 0.35s ease; }
+  .progress-stars span.lit { opacity: 1; transform: scale(1.18); filter: drop-shadow(0 0 8px var(--gold)); }
+  .progress-track {
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #e02944, #f5cf78, #47e09b);
+    transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Gifts Grid */
+  .gifts-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 24px;
+  }
+  .gift-card {
+    position: relative;
+    border-radius: 24px;
+    background: var(--glass);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    padding: 26px 22px 24px;
+    text-align: center;
+    cursor: pointer;
+    overflow: hidden;
+    transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.3s ease, box-shadow 0.3s ease;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 318px;
+  }
+  .gift-card::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(125deg, transparent 30%, rgba(255, 255, 255, 0.08) 50%, transparent 70%);
+    transform: translateX(-120%);
+    transition: transform 0.7s ease;
+    pointer-events: none;
+  }
+  .gift-card:hover::before { transform: translateX(120%); }
+  .gift-card:hover {
+    transform: translateY(-7px);
+    border-color: rgba(245, 207, 120, 0.72);
+    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.48), 0 0 26px rgba(245, 207, 120, 0.16);
+  }
+  .gift-num {
+    position: absolute;
+    top: 14px;
+    left: 16px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--gold);
+    background: rgba(245, 207, 120, 0.12);
+    border: 1px solid rgba(245, 207, 120, 0.28);
+    padding: 4px 10px;
+    border-radius: 999px;
+  }
+  .gift-status {
+    position: absolute;
+    top: 14px;
+    right: 16px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.32);
+    color: var(--text-muted);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+  }
+  .gift-card.unlocked .gift-status {
+    background: rgba(23, 107, 76, 0.45);
+    color: #9bf5ce;
+    border-color: rgba(71, 224, 155, 0.45);
+  }
+  .gift-box-visual {
+    margin: 34px 0 18px;
+    width: 112px;
+    height: 112px;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.35s ease;
+  }
+  .gift-card:hover .gift-box-visual {
+    animation: giftWiggle 0.65s ease-in-out;
+  }
+  @keyframes giftWiggle {
+    0%, 100% { transform: rotate(0deg) scale(1); }
+    20% { transform: rotate(-6deg) scale(1.06); }
+    45% { transform: rotate(6deg) scale(1.08); }
+    70% { transform: rotate(-3deg) scale(1.04); }
+  }
+  .gift-thumb-wrap {
+    margin: 30px 0 14px;
+    width: 152px;
+    height: 152px;
+    border-radius: 18px;
+    padding: 6px;
+    background: linear-gradient(135deg, rgba(255,250,240,0.95), rgba(245,207,120,0.65));
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .gift-thumb-wrap img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 13px;
+    display: block;
+  }
+  .gift-thumb-emoji {
+    font-size: 4rem;
+    line-height: 1;
+  }
+  .gift-thumb-badge {
+    position: absolute;
+    bottom: 10px;
+    right: 10px;
+    background: rgba(9, 17, 26, 0.78);
+    color: var(--gold-soft);
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(245, 207, 120, 0.4);
+  }
+  .gift-title {
+    font-family: 'Playfair Display', Georgia, serif;
+    font-size: 1.28rem;
+    font-weight: 700;
+    color: #fffaf0;
+    margin-bottom: 6px;
+  }
+  .gift-teaser {
+    font-size: 0.88rem;
+    color: var(--text-muted);
+    margin-bottom: 16px;
+  }
+  .gift-cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: var(--gold-soft);
+    background: rgba(245, 207, 120, 0.12);
+    border: 1px solid rgba(245, 207, 120, 0.34);
+    padding: 8px 18px;
+    border-radius: 999px;
+    transition: background 0.2s, color 0.2s;
+  }
+  .gift-card:hover .gift-cta {
+    background: var(--gold);
+    color: #211208;
+  }
+
+  /* Celebration Banner */
+  .finale-banner {
+    display: none;
+    margin-top: 42px;
+    padding: 34px 28px;
+    border-radius: 26px;
+    text-align: center;
+    background: linear-gradient(135deg, rgba(184, 29, 51, 0.34), rgba(245, 207, 120, 0.2), rgba(23, 107, 76, 0.32));
+    border: 1.5px solid rgba(245, 207, 120, 0.58);
+    box-shadow: 0 20px 55px rgba(0, 0, 0, 0.45), 0 0 36px rgba(245, 207, 120, 0.2);
+    animation: popIn 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .finale-banner.show { display: block; }
+  .finale-banner h3 {
+    font-family: 'Playfair Display', serif;
+    font-size: clamp(1.6rem, 3.8vw, 2.2rem);
+    color: var(--gold-soft);
+    margin-bottom: 10px;
+  }
+  .finale-banner p {
+    max-width: 580px;
+    margin: 0 auto 20px;
+    color: #fff6e8;
+    font-size: 1.02rem;
+  }
+
+  /* Modals */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    background: rgba(5, 11, 18, 0.82);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.28s ease;
+  }
+  .modal-backdrop.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .modal-box {
+    position: relative;
+    width: 100%;
+    max-width: 540px;
+    max-height: 90vh;
+    overflow-y: auto;
+    border-radius: 26px;
+    background: linear-gradient(160deg, #132334 0%, #191222 100%);
+    border: 1.5px solid rgba(245, 207, 120, 0.42);
+    box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65);
+    padding: 32px 26px 28px;
+    transform: translateY(20px) scale(0.96);
+    transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .modal-backdrop.open .modal-box {
+    transform: translateY(0) scale(1);
+  }
+  .modal-box.wide { max-width: 780px; }
+
+  .modal-close {
+    position: absolute;
+    top: 14px;
+    right: 14px;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(0, 0, 0, 0.35);
+    color: #fff;
+    font-size: 1.25rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.2s, transform 0.2s;
+    z-index: 5;
+  }
+  .modal-close:hover {
+    background: rgba(224, 41, 68, 0.7);
+    transform: rotate(90deg);
+  }
+
+  /* Letter Parchment Modal */
+  .modal-box.letter-paper {
+    max-width: 680px;
+    background:
+      radial-gradient(circle at top right, rgba(224, 41, 68, 0.07), transparent 45%),
+      radial-gradient(circle at bottom left, rgba(217, 155, 56, 0.12), transparent 50%),
+      linear-gradient(175deg, #fffbf2 0%, #f9eed8 100%);
+    color: #2b1d18;
+    border: 2px solid #d7aa55;
+    padding: 40px 34px 36px;
+  }
+  .modal-box.letter-paper .modal-close {
+    background: rgba(97, 11, 27, 0.12);
+    color: #5e1522;
+    border-color: rgba(97, 11, 27, 0.22);
+  }
+  .modal-box.letter-paper .modal-close:hover {
+    background: #8f1428;
+    color: #fff;
+  }
+  .letter-ornament { text-align: center; font-size: 1.5rem; margin-bottom: 6px; }
+  .letter-heading {
+    font-family: 'Dancing Script', cursive;
+    font-size: clamp(2rem, 5vw, 2.7rem);
+    color: #8f1428;
+    text-align: center;
+    margin-bottom: 22px;
+  }
+  .letter-body p {
+    font-family: 'Playfair Display', Georgia, serif;
+    font-size: 1.04rem;
+    line-height: 1.82;
+    color: #34231d;
+    margin-bottom: 16px;
+    text-align: left;
+  }
+  .letter-sig {
+    font-family: 'Dancing Script', cursive;
+    font-size: 1.9rem;
+    color: #8f1428;
+    text-align: right;
+    margin-top: 20px;
+  }
+
+  /* Password Modal */
+  .pw-icon { font-size: 3.1rem; text-align: center; margin-bottom: 8px; }
+  .pw-title {
+    font-family: 'Playfair Display', serif;
+    font-size: 1.55rem;
+    text-align: center;
+    color: var(--gold-soft);
+    margin-bottom: 18px;
+  }
+  .pw-form { display: flex; flex-direction: column; gap: 12px; }
+  .pw-input {
+    width: 100%;
+    padding: 14px 18px;
+    border-radius: 14px;
+    border: 1.5px solid rgba(245, 207, 120, 0.35);
+    background: rgba(7, 17, 26, 0.72);
+    color: #fff;
+    font-size: 1.05rem;
+    text-align: center;
+    letter-spacing: 0.04em;
+    outline: none;
+    transition: border-color 0.2s, box-shadow 0.2s;
+  }
+  .pw-input:focus {
+    border-color: var(--gold);
+    box-shadow: 0 0 0 3px rgba(245, 207, 120, 0.2);
+  }
+  .pw-error {
+    min-height: 22px;
+    text-align: center;
+    font-size: 0.88rem;
+    color: #ff8e9e;
+  }
+  .shake { animation: shakeAnim 0.4s ease; }
+  @keyframes shakeAnim {
+    0%, 100% { transform: translateX(0); }
+    20% { transform: translateX(-8px); }
+    40% { transform: translateX(8px); }
+    60% { transform: translateX(-6px); }
+    80% { transform: translateX(6px); }
+  }
+
+  /* Reveal Gift Modal */
+  .reveal-badge {
+    display: inline-block;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: #9bf5ce;
+    background: rgba(23, 107, 76, 0.38);
+    border: 1px solid rgba(71, 224, 155, 0.45);
+    padding: 5px 14px;
+    border-radius: 999px;
+    margin-bottom: 10px;
+  }
+  .reveal-header { text-align: center; margin-bottom: 20px; }
+  .reveal-header h3 {
+    font-family: 'Playfair Display', serif;
+    font-size: clamp(1.5rem, 3.8vw, 2.05rem);
+    color: var(--gold-soft);
+  }
+  .photo-gallery {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 18px;
+    margin-bottom: 20px;
+  }
+  .photo-gallery.duo { grid-template-columns: repeat(2, 1fr); }
+
+  .polaroid {
+    background: linear-gradient(170deg, #fffdf9 0%, #f5ebd8 100%);
+    padding: 12px 12px 16px;
+    border-radius: 16px;
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.48);
+    border: 1px solid rgba(217, 155, 56, 0.45);
+    cursor: zoom-in;
+    transition: transform 0.25s ease;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .polaroid:hover { transform: translateY(-3px) scale(1.012); }
+  .polaroid img {
+    width: 100%;
+    max-height: 400px;
+    object-fit: contain;
+    border-radius: 10px;
+    background: #f2ece1;
+    display: block;
+  }
+  .polaroid-empty {
+    width: 100%;
+    min-height: 220px;
+    border-radius: 10px;
+    background: linear-gradient(145deg, #211524, #142233);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    color: var(--gold-soft);
+    padding: 20px;
+    text-align: center;
+  }
+  .polaroid-empty span { font-size: 3.4rem; margin-bottom: 8px; }
+  .polaroid-caption {
+    margin-top: 10px;
+    font-family: 'Dancing Script', cursive;
+    font-size: 1.32rem;
+    color: #5c242b;
+    text-align: center;
+  }
+  .zoom-hint { font-size: 0.74rem; color: #8c7a6b; margin-top: 2px; }
+
+  .reveal-note {
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(245, 207, 120, 0.26);
+    border-radius: 16px;
+    padding: 16px 20px;
+    text-align: center;
+    color: #f8f0e3;
+    font-size: 0.99rem;
+    line-height: 1.65;
+  }
+
+  /* Admin / Robert Studio Modal */
+  .admin-header { margin-bottom: 18px; }
+  .admin-header h3 {
+    font-family: 'Playfair Display', serif;
+    font-size: 1.55rem;
+    color: var(--gold-soft);
+    margin-bottom: 6px;
+  }
+  .admin-header p { font-size: 0.88rem; color: var(--text-muted); }
+
+  .admin-gift-row {
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid rgba(245, 207, 120, 0.22);
+    border-radius: 16px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
+  }
+  .admin-gift-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .admin-gift-name {
+    font-weight: 700;
+    color: #fffaf0;
+    font-size: 0.96rem;
+  }
+  .admin-gift-pass {
+    font-size: 0.78rem;
+    color: var(--gold);
+    background: rgba(245, 207, 120, 0.12);
+    padding: 3px 10px;
+    border-radius: 999px;
+  }
+  .admin-upload-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 14px;
+    border-radius: 12px;
+    background: rgba(245, 207, 120, 0.15);
+    border: 1px dashed rgba(245, 207, 120, 0.5);
+    color: var(--gold-soft);
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.2s;
+  }
+  .admin-upload-label:hover { background: rgba(245, 207, 120, 0.26); }
+  .admin-upload-label input { display: none; }
+
+  .admin-thumbs {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-top: 12px;
+  }
+  .admin-thumb-item {
+    position: relative;
+    width: 96px;
+    background: rgba(0, 0, 0, 0.32);
+    border: 1px solid rgba(245, 207, 120, 0.32);
+    border-radius: 12px;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .admin-thumb-item img {
+    width: 82px;
+    height: 82px;
+    object-fit: cover;
+    border-radius: 8px;
+  }
+  .admin-thumb-actions {
+    display: flex;
+    gap: 4px;
+    width: 100%;
+    justify-content: center;
+  }
+  .mini-btn {
+    flex: 1;
+    border: none;
+    border-radius: 8px;
+    padding: 4px 5px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.12);
+    color: #fff;
+    transition: background 0.2s;
+  }
+  .mini-btn:hover { background: rgba(245, 207, 120, 0.35); color: #fff; }
+  .mini-btn.danger:hover { background: rgba(224, 41, 68, 0.75); }
+
+  .admin-footer-actions {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 20px;
+    padding-top: 16px;
+    border-top: 1px solid rgba(245, 207, 120, 0.2);
+  }
+
+  /* Lightbox */
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    background: rgba(4, 8, 14, 0.93);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 22px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease;
+    cursor: zoom-out;
+  }
+  .lightbox.open { opacity: 1; pointer-events: auto; }
+  .lightbox img {
+    max-width: 94vw;
+    max-height: 82vh;
+    border-radius: 14px;
+    box-shadow: 0 22px 65px rgba(0, 0, 0, 0.7);
+    border: 2px solid rgba(245, 207, 120, 0.45);
+  }
+  .lightbox-cap {
+    margin-top: 14px;
+    font-family: 'Dancing Script', cursive;
+    font-size: 1.6rem;
+    color: var(--gold-soft);
+  }
+
+  footer {
+    text-align: center;
+    margin-top: 64px;
+    padding-top: 24px;
+    border-top: 1px solid rgba(245, 207, 120, 0.16);
+    color: var(--text-muted);
+    font-size: 0.88rem;
+  }
+  .footer-heart {
+    font-family: 'Dancing Script', cursive;
+    font-size: 1.55rem;
+    color: var(--gold);
+    display: block;
+    margin-bottom: 4px;
+  }
+  #secret-reset {
+    cursor: pointer;
+    user-select: none;
+    opacity: 0.6;
+  }
+
+  @media (max-width: 600px) {
+    .photo-gallery.duo { grid-template-columns: 1fr; }
+    .modal-box.letter-paper { padding: 30px 20px 26px; }
+    .music-btn span.btn-label { display: none; }
+    .admin-fab { bottom: 14px; right: 14px; padding: 10px 14px; font-size: 0.78rem; }
+  }
+
+  @keyframes popIn {
+    from { opacity: 0; transform: scale(0.92) translateY(16px); }
+    to { opacity: 1; transform: scale(1) translateY(0); }
+  }
+</style>
+</head>
+<body style="">
+
+<canvas id="snow-canvas" width="948" height="828"></canvas>
+<canvas id="confetti-canvas" width="948" height="828"></canvas>
+
+<!-- Christmas Lights Garland -->
+<div class="lights-wrap" aria-hidden="true">
+  <div class="lights-wire" id="lights-wire"></div>
+</div>
+
+<!-- Music Toggle -->
+<button class="music-btn" id="music-btn" type="button" aria-label="Muzică de Crăciun">
+  <span class="music-bars"><span></span><span></span><span></span></span>
+  <span class="btn-label" id="music-label">Muzică de Crăciun</span>
+</button>
+
+<!-- Robert Admin / Export Button -->
+<button class="admin-fab" id="admin-fab" type="button">⚙️ Adaugă poze &amp; Export (Mod Robert)</button>
+
+<!-- Toast Notification -->
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<main class="page">
+  <!-- HERO -->
+  <section class="hero">
+    <div class="tree-wrap" id="hero-tree" title="Apasă pe brad pentru magie ✨">
+      <svg width="136" height="156" viewBox="0 0 140 160" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="treeGrad" x1="70" y1="26" x2="70" y2="134" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#2fa374"></stop>
+            <stop offset="100%" stop-color="#0f4f38"></stop>
+          </linearGradient>
+          <linearGradient id="goldStar" x1="70" y1="4" x2="70" y2="32" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#fff4c4"></stop>
+            <stop offset="100%" stop-color="#e3a435"></stop>
+          </linearGradient>
+        </defs>
+        <rect x="60" y="128" width="20" height="22" rx="4" fill="#6b3e26"></rect>
+        <path d="M70 28 L34 74 H50 L24 106 H42 L18 134 H122 L98 106 H116 L90 74 H106 Z" fill="url(#treeGrad)" stroke="#48c790" stroke-opacity="0.38" stroke-width="1.5"></path>
+        <path d="M46 66 Q70 78 94 64" stroke="#f5cf78" stroke-width="2.2" stroke-linecap="round" fill="none" opacity="0.85"></path>
+        <path d="M36 96 Q70 112 104 94" stroke="#f5cf78" stroke-width="2.2" stroke-linecap="round" fill="none" opacity="0.85"></path>
+        <path d="M27 123 Q70 138 113 122" stroke="#f5cf78" stroke-width="2.2" stroke-linecap="round" fill="none" opacity="0.85"></path>
+        <circle cx="58" cy="58" r="4.5" fill="#ff5b6e"></circle>
+        <circle cx="82" cy="67" r="4.2" fill="#ffd86b"></circle>
+        <circle cx="48" cy="90" r="4.8" fill="#74d2ff"></circle>
+        <circle cx="72" cy="88" r="5" fill="#ff5b6e"></circle>
+        <circle cx="94" cy="96" r="4.5" fill="#ffd86b"></circle>
+        <circle cx="42" cy="120" r="5" fill="#ffd86b"></circle>
+        <circle cx="66" cy="118" r="4.6" fill="#74d2ff"></circle>
+        <circle cx="91" cy="121" r="5" fill="#ff5b6e"></circle>
+        <path class="tree-star" d="M70 4 L74.2 13.4 L84.5 14.5 L76.8 21.4 L79 31.5 L70 26.3 L61 31.5 L63.2 21.4 L55.5 14.5 L65.8 13.4 Z" fill="url(#goldStar)"></path>
+      </svg>
+    </div>
+    <div><span class="hero-badge">✨ 25 Decembrie • Pentru cea mai specială fată ✨</span></div>
+    <h1>Crăciun Fericit, Clara!</h1>
+    <p class="hero-sub">
+      Ți-am pregătit o mică lume de Crăciun doar pentru tine, bico. Descoperă scrisoarea și toate cele 5 cadouri cu parolele lor secrete.
+    </p>
+    <div class="hero-actions">
+      <button class="btn-gold" id="open-letter-hero" type="button">💌 Deschide Scrisoarea</button>
+      <a class="btn-ghost" href="#cadouri">🎁 Mergi la Cadouri</a>
+    </div>
+  </section>
+
+  <!-- ENVELOPE & LETTER -->
+  <section id="scrisoare">
+    <div class="section-head">
+      <span class="eyebrow">Câteva rânduri din suflet</span>
+      <h2>Scrisoarea mea pentru tine</h2>
+      <p>Plicul este sigilat cu o parolă secretă 🔒</p>
+    </div>
+
+    <div class="envelope-stage">
+      <div class="envelope-card" id="envelope-trigger" role="button" tabindex="0" aria-label="Deschide scrisoarea de Crăciun">
+        <span class="envelope-status" id="envelope-status">🔒 Parolă</span>
+        <div class="envelope-flap"></div>
+        <div class="envelope-trim"></div>
+        <div class="wax-seal">C ♥ R</div>
+        <div class="envelope-text">
+          <div class="to-line">Pentru Clara mea ✨</div>
+          <div class="tap-hint" id="envelope-tap-hint">🔑 Introdu parola să deschizi plicul</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- GIFTS SECTION -->
+  <section id="cadouri">
+    <div class="section-head">
+      <span class="eyebrow">Surprizele tale de Crăciun</span>
+      <h2>Sub Bradul Nostru 🎁</h2>
+      <p>Apasă pe fiecare cadou și introdu parola lui secretă ca să vezi ce te așteaptă!</p>
+    </div>
+
+    <div class="progress-wrap">
+      <div class="progress-top">
+        <span class="progress-label" id="progress-text">0 din 5 cadouri descoperite</span>
+        <div class="progress-stars" id="progress-stars">
+          <span>★</span><span>★</span><span>★</span><span>★</span><span>★</span>
+        </div>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progress-fill" style="width: 0%;"></div>
+      </div>
+    </div>
+
+    <div class="gifts-grid" id="gifts-grid"></div>
+
+    <div class="finale-banner" id="finale-banner">
+      <h3>🎉 Ai descoperit toate cele 5 cadouri, Clara! 🎄</h3>
+      <p>
+        Fiecare dintre ele a fost ales cu drag, gândindu-mă la zâmbetul tău. Crăciun fericit, Clara macaroana — te iubesc infinit de galaxii de mult! ❤️
+      </p>
+      <button class="btn-gold" id="more-confetti-btn" type="button">✨ Mai vreau confetti!</button>
+    </div>
+  </section>
+
+  <footer>
+    <span class="footer-heart">Cu toată dragostea, Robert ❤️</span>
+    <span>Făcut special pentru Clara • Crăciun 2026 <span id="secret-reset" title="Apasă de 3 ori pentru reset">❄</span></span>
+  </footer>
+</main>
+
+<!-- LETTER MODAL -->
+<div class="modal-backdrop" id="letter-modal" aria-hidden="true">
+  <div class="modal-box letter-paper" role="dialog" aria-modal="true" aria-labelledby="letter-title">
+    <button class="modal-close" data-close="letter-modal" aria-label="Închide">×</button>
+    <div class="letter-ornament">🎄✨💌✨🎄</div>
+    <h3 class="letter-heading" id="letter-title">Crăciun fericit, Clara mea!</h3>
+    <div class="letter-body">
+      <p>Vreau să încep prin a-ți spune că te iubesc enorm și că niciodată nu o să se schimbe acest lucru. Crăciun fericit, bico! Chiar dacă anul ăsta nu am fost împreună de Crăciun, să știi că faptul că am vorbit cu tine zilele astea tot m-a făcut fericit.</p>
+      <p>Cele mai frumoase momente ale mele te au pe tine în ele, indiferent dacă nu au fost cine știe ce în sine — chestiile mici de zi cu zi, când râdem din nimic, când vorbim seara, când mergem împreună la sală sau pur și simplu când stăm împreună și nu trebuie să facem nimic special ca să mă simt bine și fericit. Cu tine totul e liniștit. Chiar și în zilele mai proaste sau obositoare, tu îmi oferi lumină.</p>
+      <p>Îți mulțumesc că ai răbdare cu mine, că mă înțelegi și atunci când nu zic prea multe sau când uneori exagerez. Să știi că îmi faci zilele mai bune doar prin faptul că exiști. Lângă tine sunt eu, fără nicio mască, fără să mă prefac, și ești singura persoană care scoate la iveală lucrul ăsta.</p>
+      <p>De Crăciun, printre puținele mele dorințe a fost să fim bine și să avem cât mai multe zile împreună — mai exact, toată viața. Indiferent dacă o să avem momente proaste, mereu o să trecem peste ele și o să luptăm împreună, pentru că nu mi-aș vedea viața fără tine și nu există nicio realitate în care să renunț la tot ce avem noi doi, la tine. <em>(Ești cea mai bună iubită și cea mai deșteaptă fată din tot multiversul.)</em></p>
+      <p><strong>Crăciun fericit, Clara macaroana! Te iubesc infinit de galaxii de mult.</strong></p>
+    </div>
+    <div class="letter-sig">Al tău mereu, Robert ❤️</div>
+  </div>
+</div>
+
+<!-- PASSWORD MODAL (COMPLETELY WITHOUT HINTS) -->
+<div class="modal-backdrop" id="pw-modal" aria-hidden="true">
+  <div class="modal-box" id="pw-modal-box" role="dialog" aria-modal="true">
+    <button class="modal-close" data-close="pw-modal" aria-label="Închide">×</button>
+    <div class="pw-icon" id="pw-icon">🔒</div>
+    <h3 class="pw-title" id="pw-title">Parolă secretă</h3>
+    <form class="pw-form" id="pw-form" autocomplete="off">
+      <input type="text" class="pw-input" id="pw-input" placeholder="Scrie parola aici..." required="">
+      <div class="pw-error" id="pw-error"></div>
+      <button type="submit" class="btn-gold" id="pw-submit-btn" style="justify-content:center;">🔓 Deschide</button>
+    </form>
+  </div>
+</div>
+
+<!-- REVEAL GIFT MODAL -->
+<div class="modal-backdrop" id="reveal-modal" aria-hidden="true">
+  <div class="modal-box wide" role="dialog" aria-modal="true">
+    <button class="modal-close" data-close="reveal-modal" aria-label="Închide">×</button>
+    <div class="reveal-header">
+      <span class="reveal-badge" id="reveal-badge">✨ Cadou deblocat ✨</span>
+      <h3 id="reveal-title"></h3>
+    </div>
+    <div class="photo-gallery" id="reveal-gallery"></div>
+    <div class="reveal-note" id="reveal-note"></div>
+  </div>
+</div>
+
+<!-- ROBERT ADMIN / STUDIO RETOUCH & EXPORT MODAL -->
+<div class="modal-backdrop" id="admin-modal" aria-hidden="true">
+  <div class="modal-box wide" role="dialog" aria-modal="true">
+    <button class="modal-close" data-close="admin-modal" aria-label="Închide">×</button>
+    <div class="admin-header">
+      <h3>⚙️ Mod Robert — Încărcare Poze, Retușare &amp; Export</h3>
+      <p>Încarcă pozele pentru fiecare cadou (se retușează automat cu ton cald de studio și vignetă fină). Când ești gata, apasă <strong>Exportă site-ul final</strong> ca să descarci fișierul autonom pentru Clara.</p>
+    </div>
+    <div id="admin-gifts-list"></div>
+    <div class="admin-footer-actions">
+      <button type="button" class="btn-ghost" id="admin-reset-btn">🔒 Resetează scrisoarea și cadourile ca închise</button>
+      <button type="button" class="btn-gold" id="admin-export-btn">💾 Exportă / Descarcă site-ul final (.html)</button>
+    </div>
+  </div>
+</div>
+
+<!-- FULLSCREEN LIGHTBOX -->
+<div class="lightbox" id="lightbox" aria-hidden="true">
+  <img id="lightbox-img" src="" alt="Cadou">
+  <div class="lightbox-cap" id="lightbox-cap"></div>
+</div>
+
+<script id="app-config">
+const EXPORTED_FINAL_MODE = true;
+const EMBEDDED_PHOTOS = {"1":[],"2":[],"3":[],"4":[],"5":[]};
+</script>
+
+<script>
+const GIFTS = [
+  {
+    id: 1,
+    num: "Cadoul #1",
+    lockedTitle: "Surpriză secretă #1",
+    lockedTeaser: "Introdu parola secretă ca să descoperi ce te așteaptă 🎁",
+    revealedTitle: "Omul tău de zăpadă pufos ⛄",
+    passwords: ["macaroana", "clara macaroana"],
+    icon: "🎁",
+    revealedIcon: "⛄",
+    colors: { box: "#c41e3a", lid: "#e0314f", ribbon: "#f5cf78" },
+    defaultCaptions: ["Cel mai simpatic prieten de iarnă ⛄"],
+    note: "Un om de zăpadă super pufos, cu căciulă și fular, să-ți țină companie și să-ți amintească de mine în fiecare zi de iarnă! ❤️"
+  },
+  {
+    id: 2,
+    num: "Cadoul #2",
+    lockedTitle: "Surpriză secretă #2",
+    lockedTeaser: "Introdu parola secretă ca să descoperi ce te așteaptă 🎁",
+    revealedTitle: "Biscuiți Milka Choc & Choc 🍫",
+    passwords: ["bico"],
+    icon: "🎁",
+    revealedIcon: "🍫",
+    colors: { box: "#6c3fa8", lid: "#8452c7", ribbon: "#ffd86b" },
+    defaultCaptions: ["Milka Choc & Choc — ciocolată și înăuntru, și afară 💜"],
+    note: "Biscuiții tăi Milka glazurați cu ciocolată și înăuntru, și în afară — aproape la fel de dulci ca tine, bico! 🍫✨"
+  },
+  {
+    id: 3,
+    num: "Cadoul #3",
+    lockedTitle: "Surpriză secretă #3",
+    lockedTeaser: "Introdu parola secretă ca să descoperi ce te așteaptă 🎁",
+    revealedTitle: "Pulover Gri Pufos & Pantaloni de Piele 🖤",
+    passwords: ["multivers", "multiversul", "multiversu"],
+    icon: "🎁",
+    revealedIcon: "🧥",
+    colors: { box: "#176b4c", lid: "#1f8a63", ribbon: "#f5cf78" },
+    defaultCaptions: ["Pulover gri super cozy 🤍", "Pantaloni negri de piele 🖤"],
+    note: "Combinația perfectă între cozy și super stilat: un pulover gri pufos și o pereche de pantaloni negri de piele în care o să arăți absolut superb! ✨"
+  },
+  {
+    id: 4,
+    num: "Cadoul #4",
+    lockedTitle: "Surpriză secretă #4",
+    lockedTeaser: "Introdu parola secretă ca să descoperi ce te așteaptă 🎁",
+    revealedTitle: "Versace Crystal Noir & Givenchy L'Interdit ✨",
+    passwords: ["galaxii", "galaxie"],
+    icon: "🎁",
+    revealedIcon: "🌸",
+    colors: { box: "#243b55", lid: "#355478", ribbon: "#f4b9b8" },
+    defaultCaptions: ["Versace Crystal Noir pour femme 💜", "Givenchy L'Interdit Eau de Parfum 🤍"],
+    note: "Două parfumuri iconice — Versace Crystal Noir și Givenchy L'Interdit — ca să miroși mereu divin și să ai o aromă specială pentru fiecare moment împreună! 🌹✨"
+  },
+  {
+    id: 5,
+    num: "Cadoul #5",
+    lockedTitle: "Surpriză secretă #5",
+    lockedTeaser: "Introdu parola secretă ca să descoperi ce te așteaptă 🎁",
+    revealedTitle: "Șosete Călduroase de Ski 🎿",
+    passwords: ["sala"],
+    icon: "🎁",
+    revealedIcon: "🎿",
+    colors: { box: "#9e2a47", lid: "#bd3557", ribbon: "#ffe8b0" },
+    defaultCaptions: ["Șosete groase și comode de ski ❄️"],
+    note: "Șosete călduroase de ski — ca să-ți fie mereu cald și confortabil, indiferent cât de frig e afară sau pe ce pârtie ajungem! 🎿❤️"
+  }
+];
+
+const STORAGE_KEY = "clara_craciun_2026_unlocked_v2";
+const LETTER_STORAGE_KEY = "clara_craciun_2026_letter_unlocked_v2";
+const LETTER_PASSWORDS = ["te iubesc enorm", "teiubescenorm"];
+
+let unlockedIds = new Set();
+let letterUnlocked = false;
+
+// Deep copy embedded photos into working state
+const giftPhotos = {};
+GIFTS.forEach(g => {
+  const arr = (EMBEDDED_PHOTOS && Array.isArray(EMBEDDED_PHOTOS[String(g.id)])) ? EMBEDDED_PHOTOS[String(g.id)] : [];
+  giftPhotos[g.id] = arr.map(p => ({ src: p.src, caption: p.caption || g.revealedTitle }));
+});
+
+// Handle admin FAB visibility
+const adminFab = document.getElementById("admin-fab");
+if (EXPORTED_FINAL_MODE && window.location.hash !== "#edit") {
+  adminFab.classList.add("hidden-mode");
+}
+
+// Handle URL #reset
+if (window.location.hash === "#reset") {
+  localStorage.removeItem(STORAGE_KEY);
+  localStorage.removeItem(LETTER_STORAGE_KEY);
+  history.replaceState(null, "", window.location.pathname);
+} else {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    if (Array.isArray(saved)) saved.forEach(id => unlockedIds.add(id));
+    letterUnlocked = localStorage.getItem(LETTER_STORAGE_KEY) === "1";
+  } catch (e) {}
+}
+
+function saveUnlocked() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([...unlockedIds]));
+    localStorage.setItem(LETTER_STORAGE_KEY, letterUnlocked ? "1" : "0");
+  } catch (e) {}
+}
+
+function normalizeStr(s) {
+  return (s || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, "")
+    .trim();
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 3200);
+}
+
+/* Build Fairy Lights */
+(function buildLights() {
+  const wire = document.getElementById("lights-wire");
+  const count = Math.ceil(window.innerWidth / 44) + 8;
+  for (let i = 0; i < count; i++) {
+    const b = document.createElement("div");
+    b.className = "bulb c" + ((i % 4) + 1);
+    wire.appendChild(b);
+  }
+})();
+
+/* SVG Gift Box Helper */
+function giftSvg(c) {
+  return `
+    <svg width="106" height="106" viewBox="0 0 110 110" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <rect x="16" y="44" width="78" height="54" rx="10" fill="${c.box}" stroke="rgba(255,255,255,0.22)" stroke-width="1.5"/>
+      <rect x="47" y="44" width="16" height="54" fill="${c.ribbon}"/>
+      <rect x="10" y="28" width="90" height="20" rx="7" fill="${c.lid}" stroke="rgba(255,255,255,0.26)" stroke-width="1.5"/>
+      <rect x="47" y="28" width="16" height="20" fill="${c.ribbon}"/>
+      <path d="M55 28 C44 10, 24 12, 29 24 C32 30, 47 29, 55 28 Z" fill="${c.ribbon}"/>
+      <path d="M55 28 C66 10, 86 12, 81 24 C78 30, 63 29, 55 28 Z" fill="${c.ribbon}"/>
+      <circle cx="55" cy="27" r="6" fill="#fff5d6"/>
+    </svg>
+  `;
+}
+
+/* Render Gifts Grid */
+function renderGifts() {
+  const grid = document.getElementById("gifts-grid");
+  grid.innerHTML = "";
+
+  GIFTS.forEach(g => {
+    const isUnlocked = unlockedIds.has(g.id);
+    const photos = giftPhotos[g.id] || [];
+    const card = document.createElement("div");
+    card.className = "gift-card" + (isUnlocked ? " unlocked" : "");
+    card.setAttribute("role", "button");
+    card.setAttribute("tabindex", "0");
+
+    let visualHtml;
+    if (isUnlocked) {
+      if (photos.length > 0) {
+        visualHtml = `
+          <div class="gift-thumb-wrap">
+            <img src="${photos[0].src}" alt="${g.revealedTitle}" />
+            ${photos.length > 1 ? `<span class="gift-thumb-badge">+${photos.length} poze</span>` : ""}
+          </div>`;
+      } else {
+        visualHtml = `
+          <div class="gift-thumb-wrap">
+            <span class="gift-thumb-emoji">${g.revealedIcon}</span>
+          </div>`;
+      }
+    } else {
+      visualHtml = `<div class="gift-box-visual">${giftSvg(g.colors)}</div>`;
+    }
+
+    card.innerHTML = `
+      <span class="gift-num">${g.num}</span>
+      <span class="gift-status">${isUnlocked ? "✨ Deschis" : "🔒 Parolă"}</span>
+      ${visualHtml}
+      <div>
+        <h3 class="gift-title">${isUnlocked ? g.revealedTitle : g.lockedTitle}</h3>
+        <p class="gift-teaser">${isUnlocked ? "Apasă ca să revezi pozele și mesajul" : g.lockedTeaser}</p>
+      </div>
+      <span class="gift-cta">${isUnlocked ? "👀 Vezi cadoul" : "🔑 Introdu parola"}</span>
+    `;
+
+    const handleOpen = () => {
+      if (unlockedIds.has(g.id)) {
+        openRevealModal(g, false);
+      } else {
+        openPasswordModal(g);
+      }
+    };
+    card.addEventListener("click", handleOpen);
+    card.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleOpen(); }
+    });
+    grid.appendChild(card);
+  });
+
+  updateProgress();
+}
+
+function updateProgress() {
+  const n = unlockedIds.size;
+  const total = GIFTS.length;
+  document.getElementById("progress-text").textContent =
+    n === total ? "🎉 Toate cele 5 cadouri au fost descoperite!" : `${n} din ${total} cadouri descoperite`;
+  document.getElementById("progress-fill").style.width = `${(n / total) * 100}%`;
+  const stars = document.querySelectorAll("#progress-stars span");
+  stars.forEach((s, idx) => s.classList.toggle("lit", idx < n));
+  document.getElementById("finale-banner").classList.toggle("show", n === total);
+}
+
+/* Modal Helpers */
+function openModal(id) {
+  const el = document.getElementById(id);
+  el.classList.add("open");
+  el.setAttribute("aria-hidden", "false");
+  document.body.style.overflow = "hidden";
+}
+function closeModal(id) {
+  const el = document.getElementById(id);
+  el.classList.remove("open");
+  el.setAttribute("aria-hidden", "true");
+  document.body.style.overflow = "";
+}
+document.querySelectorAll("[data-close]").forEach(btn => {
+  btn.addEventListener("click", () => closeModal(btn.dataset.close));
+});
+document.querySelectorAll(".modal-backdrop").forEach(bd => {
+  bd.addEventListener("click", e => {
+    if (e.target === bd) closeModal(bd.id);
+  });
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    closeLightbox();
+    ["letter-modal", "pw-modal", "reveal-modal", "admin-modal"].forEach(closeModal);
+  }
+});
+
+/* Envelope / Letter */
+function updateEnvelopeUI() {
+  const card = document.getElementById("envelope-trigger");
+  const status = document.getElementById("envelope-status");
+  const tapHint = document.getElementById("envelope-tap-hint");
+  card.classList.toggle("unlocked", letterUnlocked);
+  status.textContent = letterUnlocked ? "✨ Deschisă" : "🔒 Parolă";
+  tapHint.textContent = letterUnlocked ? "Apasă aici să recitești scrisoarea" : "🔑 Introdu parola să deschizi plicul";
+}
+
+function openLetterDirect() {
+  playChime([523.25, 659.25, 783.99]);
+  openModal("letter-modal");
+}
+
+function handleLetterClick() {
+  if (letterUnlocked) {
+    openLetterDirect();
+  } else {
+    openLetterPasswordModal();
+  }
+}
+
+document.getElementById("envelope-trigger").addEventListener("click", handleLetterClick);
+document.getElementById("envelope-trigger").addEventListener("keydown", e => {
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleLetterClick(); }
+});
+document.getElementById("open-letter-hero").addEventListener("click", handleLetterClick);
+
+/* Password Modal Logic (NO HINTS) */
+let activeGift = null;
+let activeMode = "gift"; // "gift" | "letter"
+const pwInput = document.getElementById("pw-input");
+const pwError = document.getElementById("pw-error");
+const pwBox = document.getElementById("pw-modal-box");
+const pwSubmitBtn = document.getElementById("pw-submit-btn");
+
+function openLetterPasswordModal() {
+  activeMode = "letter";
+  activeGift = null;
+  document.getElementById("pw-icon").textContent = "💌";
+  document.getElementById("pw-title").textContent = "Scrisoarea secretă";
+  pwSubmitBtn.textContent = "🔓 Deschide Scrisoarea";
+  pwInput.value = "";
+  pwError.textContent = "";
+  openModal("pw-modal");
+  setTimeout(() => pwInput.focus(), 180);
+}
+
+function openPasswordModal(gift) {
+  activeMode = "gift";
+  activeGift = gift;
+  document.getElementById("pw-icon").textContent = "🔒";
+  document.getElementById("pw-title").textContent = gift.num;
+  pwSubmitBtn.textContent = "🔓 Deschide Cadoul";
+  pwInput.value = "";
+  pwError.textContent = "";
+  openModal("pw-modal");
+  setTimeout(() => pwInput.focus(), 180);
+}
+
+function triggerPwError() {
+  pwError.textContent = "Parolă greșită! Mai încearcă 🔒";
+  pwBox.classList.remove("shake");
+  void pwBox.offsetWidth;
+  pwBox.classList.add("shake");
+  pwInput.select();
+}
+
+document.getElementById("pw-form").addEventListener("submit", e => {
+  e.preventDefault();
+  const entered = normalizeStr(pwInput.value);
+
+  if (activeMode === "letter") {
+    const compact = entered.replace(/\s+/g, "");
+    const valid = LETTER_PASSWORDS.some(p => {
+      const np = normalizeStr(p);
+      return np === entered || np.replace(/\s+/g, "") === compact;
+    });
+    if (valid) {
+      letterUnlocked = true;
+      saveUnlocked();
+      updateEnvelopeUI();
+      closeModal("pw-modal");
+      openLetterDirect();
+      launchConfetti(90);
+    } else {
+      triggerPwError();
+    }
+    return;
+  }
+
+  if (!activeGift) return;
+  const valid = activeGift.passwords.some(p => normalizeStr(p) === entered);
+
+  if (valid) {
+    const justCompletedAll = !unlockedIds.has(activeGift.id) && unlockedIds.size === GIFTS.length - 1;
+    unlockedIds.add(activeGift.id);
+    saveUnlocked();
+    renderGifts();
+    closeModal("pw-modal");
+    openRevealModal(activeGift, true);
+    if (justCompletedAll) {
+      setTimeout(() => launchConfetti(180), 650);
+    }
+  } else {
+    triggerPwError();
+  }
+});
+
+/* Reveal Modal */
+function openRevealModal(gift, celebrate) {
+  document.getElementById("reveal-badge").textContent = `✨ ${gift.num} • Deschis ✨`;
+  document.getElementById("reveal-title").textContent = gift.revealedTitle;
+  document.getElementById("reveal-note").textContent = gift.note;
+
+  const photos = giftPhotos[gift.id] || [];
+  const gallery = document.getElementById("reveal-gallery");
+  gallery.className = "photo-gallery" + (photos.length > 1 ? " duo" : "");
+  gallery.innerHTML = "";
+
+  if (photos.length > 0) {
+    photos.forEach((p, idx) => {
+      const cap = p.caption || gift.defaultCaptions[idx] || gift.revealedTitle;
+      const card = document.createElement("div");
+      card.className = "polaroid";
+      card.innerHTML = `
+        <img src="${p.src}" alt="${cap}" />
+        <div class="polaroid-caption">${cap}</div>
+        <div class="zoom-hint">🔍 Apasă pe poză ca să o mărești</div>
+      `;
+      card.addEventListener("click", () => openLightbox(p.src, cap));
+      gallery.appendChild(card);
+    });
+  } else {
+    const card = document.createElement("div");
+    card.className = "polaroid";
+    card.style.cursor = "default";
+    card.innerHTML = `
+      <div class="polaroid-empty">
+        <span>${gift.revealedIcon}</span>
+        <div>Poza pentru acest cadou poate fi adăugată din panoul „Mod Robert” ⚙️</div>
+      </div>
+      <div class="polaroid-caption">${gift.revealedTitle}</div>
+    `;
+    gallery.appendChild(card);
+  }
+
+  openModal("reveal-modal");
+  if (celebrate) {
+    playChime([523.25, 659.25, 783.99, 1046.5]);
+    launchConfetti(110);
+  }
+}
+
+/* Lightbox */
+const lightbox = document.getElementById("lightbox");
+function openLightbox(src, caption) {
+  document.getElementById("lightbox-img").src = src;
+  document.getElementById("lightbox-cap").textContent = caption;
+  lightbox.classList.add("open");
+  lightbox.setAttribute("aria-hidden", "false");
+}
+function closeLightbox() {
+  lightbox.classList.remove("open");
+  lightbox.setAttribute("aria-hidden", "true");
+}
+lightbox.addEventListener("click", closeLightbox);
+
+/* Hero Tree Magic Click */
+document.getElementById("hero-tree").addEventListener("click", () => {
+  playChime([659.25, 783.99, 1046.5]);
+  launchConfetti(65);
+});
+document.getElementById("more-confetti-btn").addEventListener("click", () => {
+  playChime([523.25, 659.25, 783.99, 1046.5]);
+  launchConfetti(160);
+});
+
+/* Secret Triple-Click Reset on Footer Snowflake */
+let resetClicks = 0, resetTimer = null;
+function resetAllLocks() {
+  unlockedIds.clear();
+  letterUnlocked = false;
+  localStorage.removeItem(STORAGE_KEY);
+  localStorage.removeItem(LETTER_STORAGE_KEY);
+  updateEnvelopeUI();
+  renderGifts();
+}
+document.getElementById("secret-reset").addEventListener("click", () => {
+  resetClicks++;
+  clearTimeout(resetTimer);
+  resetTimer = setTimeout(() => { resetClicks = 0; }, 1200);
+  if (resetClicks >= 3) {
+    resetClicks = 0;
+    resetAllLocks();
+    showToast("🔒 Scrisoarea și cadourile au fost blocate la loc!");
+  }
+});
+
+/* =========================================================
+   MOD ROBERT: STUDIO RETOUCH (CANVAS), ROTATE & HTML EXPORT
+   ========================================================= */
+function studioRetouchImage(img, rotationDeg = 0) {
+  const maxDim = 1100;
+  let iw = img.naturalWidth || img.width;
+  let ih = img.naturalHeight || img.height;
+  const scale = Math.min(1, maxDim / Math.max(iw, ih));
+  const rw = Math.round(iw * scale);
+  const rh = Math.round(ih * scale);
+
+  const rotated = (rotationDeg % 180 !== 0);
+  const cw = rotated ? rh : rw;
+  const ch = rotated ? rw : rh;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext("2d");
+
+  ctx.save();
+  ctx.translate(cw / 2, ch / 2);
+  ctx.rotate((rotationDeg * Math.PI) / 180);
+  // Warm studio brightness, contrast & saturation boost
+  ctx.filter = "brightness(1.06) contrast(1.08) saturate(1.12) sepia(0.06)";
+  ctx.drawImage(img, -rw / 2, -rh / 2, rw, rh);
+  ctx.restore();
+
+  // Subtle warm festive overlay
+  ctx.save();
+  ctx.fillStyle = "rgba(255, 226, 178, 0.045)";
+  ctx.fillRect(0, 0, cw, ch);
+
+  // Soft studio vignette to hide background wrinkles/edges
+  const grad = ctx.createRadialGradient(
+    cw / 2, ch / 2, Math.min(cw, ch) * 0.34,
+    cw / 2, ch / 2, Math.max(cw, ch) * 0.72
+  );
+  grad.addColorStop(0, "rgba(0,0,0,0)");
+  grad.addColorStop(1, "rgba(18, 10, 14, 0.28)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, cw, ch);
+  ctx.restore();
+
+  return canvas.toDataURL("image/jpeg", 0.86);
+}
+
+function processUploadedFile(file, giftId) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const img = new Image();
+      img.onload = () => {
+        const retouched = studioRetouchImage(img, 0);
+        const gift = GIFTS.find(g => g.id === giftId);
+        const idx = giftPhotos[giftId].length;
+        const caption = (gift && gift.defaultCaptions[idx]) ? gift.defaultCaptions[idx] : gift.revealedTitle;
+        giftPhotos[giftId].push({ src: retouched, caption });
+        resolve();
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function rotateGiftPhoto(giftId, photoIndex) {
+  const item = giftPhotos[giftId][photoIndex];
+  if (!item) return;
+  const img = new Image();
+  img.onload = () => {
+    const cw = img.naturalHeight;
+    const ch = img.naturalWidth;
+    const canvas = document.createElement("canvas");
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext("2d");
+    ctx.translate(cw / 2, ch / 2);
+    ctx.rotate(Math.PI / 2);
+    ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+    item.src = canvas.toDataURL("image/jpeg", 0.88);
+    renderAdminList();
+    renderGifts();
+    showToast("↻ Poza a fost rotită cu 90°!");
+  };
+  img.src = item.src;
+}
+
+function renderAdminList() {
+  const container = document.getElementById("admin-gifts-list");
+  container.innerHTML = "";
+
+  GIFTS.forEach(g => {
+    const photos = giftPhotos[g.id] || [];
+    const row = document.createElement("div");
+    row.className = "admin-gift-row";
+
+    row.innerHTML = `
+      <div class="admin-gift-top">
+        <div class="admin-gift-name">${g.num} — ${g.revealedTitle}</div>
+        <span class="admin-gift-pass">Parolă: ${g.passwords[0]}</span>
+      </div>
+      <label class="admin-upload-label">
+        📷 Încarcă poze (retușare automată studio)
+        <input type="file" accept="image/*" multiple data-gift-id="${g.id}" />
+      </label>
+      <div class="admin-thumbs" id="admin-thumbs-${g.id}"></div>
+    `;
+
+    const input = row.querySelector("input[type='file']");
+    input.addEventListener("change", async e => {
+      const files = Array.from(e.target.files || []);
+      if (!files.length) return;
+      for (const f of files) {
+        await processUploadedFile(f, g.id);
+      }
+      renderAdminList();
+      renderGifts();
+      showToast(`✨ ${files.length} ${files.length === 1 ? "poză retușată" : "poze retușate"} și adăugate!`);
+    });
+
+    const thumbsWrap = row.querySelector(`#admin-thumbs-${g.id}`);
+    photos.forEach((p, idx) => {
+      const item = document.createElement("div");
+      item.className = "admin-thumb-item";
+      item.innerHTML = `
+        <img src="${p.src}" alt="Preview" />
+        <div class="admin-thumb-actions">
+          <button type="button" class="mini-btn" title="Rotește 90°">↻ 90°</button>
+          <button type="button" class="mini-btn danger" title="Șterge">✕</button>
+        </div>
+      `;
+      item.querySelector(".mini-btn:not(.danger)").addEventListener("click", () => rotateGiftPhoto(g.id, idx));
+      item.querySelector(".mini-btn.danger").addEventListener("click", () => {
+        giftPhotos[g.id].splice(idx, 1);
+        renderAdminList();
+        renderGifts();
+      });
+      thumbsWrap.appendChild(item);
+    });
+
+    container.appendChild(row);
+  });
+}
+
+adminFab.addEventListener("click", () => {
+  renderAdminList();
+  openModal("admin-modal");
+});
+
+document.getElementById("admin-reset-btn").addEventListener("click", () => {
+  resetAllLocks();
+  showToast("🔒 Scrisoarea și toate cadourile au fost resetate ca închise!");
+});
+
+document.getElementById("admin-export-btn").addEventListener("click", () => {
+  try {
+    const clone = document.documentElement.cloneNode(true);
+
+    // Clean dynamic UI states in exported HTML
+    clone.querySelectorAll(".modal-backdrop").forEach(m => {
+      m.classList.remove("open");
+      m.setAttribute("aria-hidden", "true");
+    });
+    const lb = clone.querySelector("#lightbox");
+    if (lb) { lb.classList.remove("open"); lb.setAttribute("aria-hidden", "true"); }
+    const toast = clone.querySelector("#toast");
+    if (toast) { toast.classList.remove("show"); toast.textContent = ""; }
+    const lights = clone.querySelector("#lights-wire");
+    if (lights) lights.innerHTML = "";
+    const grid = clone.querySelector("#gifts-grid");
+    if (grid) grid.innerHTML = "";
+    const adminList = clone.querySelector("#admin-gifts-list");
+    if (adminList) adminList.innerHTML = "";
+    const body = clone.querySelector("body");
+    if (body) body.style.overflow = "";
+
+    // Embed final config with all retouched photos and EXPORTED_FINAL_MODE = true
+    const exportPhotos = {};
+    GIFTS.forEach(g => {
+      exportPhotos[String(g.id)] = (giftPhotos[g.id] || []).map(p => ({
+        src: p.src,
+        caption: p.caption
+      }));
+    });
+    const configScript = clone.querySelector("#app-config");
+    if (configScript) {
+      configScript.textContent =
+        `\nconst EXPORTED_FINAL_MODE = true;\nconst EMBEDDED_PHOTOS = ${JSON.stringify(exportPhotos)};\n`;
+    }
+
+    const htmlString = "<!DOCTYPE html>\n" + clone.outerHTML;
+    const blob = new Blob([htmlString], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "Craciun-Fericit-Clara.html";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+
+    showToast("💾 Site-ul final Craciun-Fericit-Clara.html a fost descărcat!");
+  } catch (err) {
+    showToast("A apărut o eroare la export. Încearcă din nou.");
+  }
+});
+
+/* Gentle Web Audio Music Box & Chimes */
+let audioCtx = null;
+let musicPlaying = false;
+let musicTimeout = null;
+let noteIndex = 0;
+
+function ensureAudio() {
+  if (!audioCtx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx) audioCtx = new Ctx();
+  }
+  if (audioCtx && audioCtx.state === "suspended") {
+    audioCtx.resume();
+  }
+}
+
+function playBellNote(freq, duration = 0.55, vol = 0.065) {
+  if (!audioCtx || !freq) return;
+  const now = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const osc2 = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+
+  osc.type = "sine";
+  osc2.type = "triangle";
+  osc.frequency.setValueAtTime(freq, now);
+  osc2.frequency.setValueAtTime(freq * 2, now);
+
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.exponentialRampToValueAtTime(vol, now + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+  const g2 = audioCtx.createGain();
+  g2.gain.setValueAtTime(0.18, now);
+
+  osc.connect(gain);
+  osc2.connect(g2);
+  g2.connect(gain);
+  gain.connect(audioCtx.destination);
+
+  osc.start(now);
+  osc2.start(now);
+  osc.stop(now + duration + 0.03);
+  osc2.stop(now + duration + 0.03);
+}
+
+function playChime(freqs) {
+  ensureAudio();
+  if (!audioCtx) return;
+  freqs.forEach((f, i) => {
+    setTimeout(() => playBellNote(f, 0.55, 0.055), i * 85);
+  });
+}
+
+const MELODY = [
+  [392.0, 1], [523.25, 1], [523.25, 0.5], [587.33, 0.5], [523.25, 0.5], [493.88, 0.5],
+  [440.0, 1], [440.0, 1], [440.0, 1],
+  [587.33, 1], [587.33, 0.5], [659.25, 0.5], [587.33, 0.5], [523.25, 0.5],
+  [493.88, 1], [392.0, 1], [392.0, 1],
+  [659.25, 1], [659.25, 0.5], [698.46, 0.5], [659.25, 0.5], [587.33, 0.5],
+  [523.25, 1], [440.0, 1], [392.0, 0.5], [392.0, 0.5],
+  [440.0, 1], [587.33, 1], [493.88, 1], [523.25, 2], [0, 0.8]
+];
+
+function scheduleNextNote() {
+  if (!musicPlaying) return;
+  const [freq, beats] = MELODY[noteIndex % MELODY.length];
+  noteIndex++;
+  const ms = beats * 420;
+  if (freq > 0) playBellNote(freq, Math.max(0.45, ms / 1000 * 1.15), 0.048);
+  musicTimeout = setTimeout(scheduleNextNote, ms);
+}
+
+const musicBtn = document.getElementById("music-btn");
+const musicLabel = document.getElementById("music-label");
+musicBtn.addEventListener("click", () => {
+  ensureAudio();
+  musicPlaying = !musicPlaying;
+  musicBtn.classList.toggle("playing", musicPlaying);
+  musicLabel.textContent = musicPlaying ? "Oprește muzica" : "Muzică de Crăciun";
+  if (musicPlaying) {
+    scheduleNextNote();
+  } else {
+    clearTimeout(musicTimeout);
+  }
+});
+
+/* Smooth Animated Snowfall Canvas */
+(function initSnow() {
+  const canvas = document.getElementById("snow-canvas");
+  const ctx = canvas.getContext("2d");
+  let w, h, flakes = [];
+
+  function resize() {
+    w = canvas.width = window.innerWidth;
+    h = canvas.height = window.innerHeight;
+    const count = Math.min(115, Math.floor((w * h) / 13000));
+    flakes = Array.from({ length: count }, () => ({
+      x: Math.random() * w,
+      y: Math.random() * h,
+      r: 1.1 + Math.random() * 2.8,
+      vy: 0.45 + Math.random() * 1.15,
+      vx: -0.35 + Math.random() * 0.7,
+      a: 0.35 + Math.random() * 0.55,
+      phase: Math.random() * Math.PI * 2
+    }));
+  }
+  resize();
+  window.addEventListener("resize", resize);
+
+  function tick() {
+    ctx.clearRect(0, 0, w, h);
+    for (const f of flakes) {
+      f.phase += 0.014;
+      f.y += f.vy;
+      f.x += f.vx + Math.sin(f.phase) * 0.35;
+      if (f.y > h + 8) { f.y = -8; f.x = Math.random() * w; }
+      if (f.x > w + 8) f.x = -8;
+      if (f.x < -8) f.x = w + 8;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255, 250, 245, ${f.a})`;
+      ctx.fill();
+    }
+    requestAnimationFrame(tick);
+  }
+  tick();
+})();
+
+/* Festive Confetti Burst Canvas */
+const confCanvas = document.getElementById("confetti-canvas");
+const confCtx = confCanvas.getContext("2d");
+let confParticles = [];
+let confAnimId = null;
+
+function resizeConf() {
+  confCanvas.width = window.innerWidth;
+  confCanvas.height = window.innerHeight;
+}
+resizeConf();
+window.addEventListener("resize", resizeConf);
+
+function launchConfetti(count = 100) {
+  const palette = ["#f5cf78", "#e02944", "#47e09b", "#ffffff", "#ff8fab", "#74d2ff"];
+  for (let i = 0; i < count; i++) {
+    const angle = -Math.PI / 2 + (Math.random() - 0.5) * 1.4;
+    const speed = 5 + Math.random() * 11;
+    confParticles.push({
+      x: window.innerWidth * (0.2 + Math.random() * 0.6),
+      y: window.innerHeight * 0.55,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - Math.random() * 3,
+      w: 6 + Math.random() * 6,
+      h: 4 + Math.random() * 5,
+      rot: Math.random() * Math.PI * 2,
+      vr: (Math.random() - 0.5) * 0.22,
+      color: palette[Math.floor(Math.random() * palette.length)],
+      alpha: 1
+    });
+  }
+  if (!confAnimId) animateConfetti();
+}
+
+function animateConfetti() {
+  confCtx.clearRect(0, 0, confCanvas.width, confCanvas.height);
+  confParticles = confParticles.filter(p => p.alpha > 0.02 && p.y < confCanvas.height + 30);
+  for (const p of confParticles) {
+    p.vy += 0.22;
+    p.vx *= 0.99;
+    p.x += p.vx;
+    p.y += p.vy;
+    p.rot += p.vr;
+    p.alpha -= 0.0085;
+    confCtx.save();
+    confCtx.globalAlpha = Math.max(0, p.alpha);
+    confCtx.translate(p.x, p.y);
+    confCtx.rotate(p.rot);
+    confCtx.fillStyle = p.color;
+    confCtx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+    confCtx.restore();
+  }
+  if (confParticles.length > 0) {
+    confAnimId = requestAnimationFrame(animateConfetti);
+  } else {
+    confAnimId = null;
+  }
+}
+
+updateEnvelopeUI();
+renderGifts();
+</script>
+
+</body></html>
